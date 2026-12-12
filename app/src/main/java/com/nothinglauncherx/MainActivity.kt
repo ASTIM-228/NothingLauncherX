@@ -1,12 +1,12 @@
 
 package com.nothinglauncherx
 
-import android.content.pm.PackageManager
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.graphics.Color
 import android.graphics.Typeface
@@ -20,9 +20,12 @@ import android.view.View
 import android.widget.*
 import android.text.Editable
 import android.text.TextWatcher
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 class MainActivity : Activity() {
 
@@ -48,22 +51,26 @@ class MainActivity : Activity() {
     private var downY = 0f
 
     private var apps = mutableListOf<ResolveInfo>()
-    private var desktopPackages = mutableListOf<String>()
+    private var desktopItems = mutableListOf<String>()
     private var dockPackages = mutableListOf<String>()
+
+    private val folders = linkedMapOf<String, MutableList<String>>()
+    private val folderNames = mutableMapOf<String, String>()
+
+    private var gridColumns = 4
+    private var iconSize = 46
 
     private val clockUpdater = object : Runnable {
         override fun run() {
             if (::clockText.isInitialized) {
                 clockText.text = SimpleDateFormat(
-                    "HH:mm",
-                    Locale.getDefault()
+                    "HH:mm", Locale.getDefault()
                 ).format(Date())
             }
 
             if (::dateText.isInitialized) {
                 dateText.text = SimpleDateFormat(
-                    "EEEE, d MMMM",
-                    Locale.getDefault()
+                    "EEEE, d MMMM", Locale.getDefault()
                 ).format(Date()).uppercase()
             }
 
@@ -88,6 +95,7 @@ class MainActivity : Activity() {
         handler.removeCallbacks(clockUpdater)
         clockUpdater.run()
         loadApps()
+
         if (!drawerOpen && ::desktop.isInitialized) {
             renderDesktop()
         }
@@ -121,10 +129,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
 
             if (bold) {
-                typeface = Typeface.create(
-                    "sans-serif",
-                    Typeface.BOLD
-                )
+                typeface = Typeface.create("sans-serif", Typeface.BOLD)
             }
         }
     }
@@ -152,38 +157,144 @@ class MainActivity : Activity() {
     }
 
     private fun loadSavedLayout() {
-        val savedDesktop = prefs.getString("desktop_apps", null)
-        val savedDock = prefs.getString("dock_apps", null)
+        gridColumns = prefs.getInt("grid_columns", 4)
+            .coerceIn(4, 5)
 
-        desktopPackages = if (savedDesktop == null) {
-            apps.take(12).map {
-                it.activityInfo.packageName
-            }.toMutableList()
-        } else {
-            savedDesktop.split("\n")
-                .filter { packageName ->
-                    apps.any { it.activityInfo.packageName == packageName }
+        iconSize = prefs.getInt("icon_size", 46)
+            .coerceIn(40, 56)
+
+        folders.clear()
+        folderNames.clear()
+
+        val savedFolders = prefs.getString("folders_data", null)
+
+        if (savedFolders != null) {
+            try {
+                val json = JSONObject(savedFolders)
+                val keys = json.keys()
+
+                while (keys.hasNext()) {
+                    val id = keys.next()
+                    val data = json.getJSONObject(id)
+                    val array = data.getJSONArray("apps")
+                    val contents = mutableListOf<String>()
+
+                    for (i in 0 until array.length()) {
+                        val pkg = array.optString(i)
+                        if (findApp(pkg) != null && !contents.contains(pkg)) {
+                            contents.add(pkg)
+                        }
+                    }
+
+                    if (contents.isNotEmpty()) {
+                        folders[id] = contents
+                        folderNames[id] = data.optString("name", "Папка")
+                    }
                 }
-                .toMutableList()
+            } catch (_: Exception) {
+                folders.clear()
+                folderNames.clear()
+            }
         }
 
+        val savedItems = prefs.getString("desktop_items", null)
+
+        desktopItems = if (savedItems != null) {
+            try {
+                val array = JSONArray(savedItems)
+                val result = mutableListOf<String>()
+
+                for (i in 0 until array.length()) {
+                    val item = array.optString(i)
+
+                    if (item.startsWith("app|")) {
+                        val pkg = item.removePrefix("app|")
+                        if (findApp(pkg) != null) result.add(item)
+                    } else if (item.startsWith("folder|")) {
+                        val id = item.removePrefix("folder|")
+                        if (folders.containsKey(id)) result.add(item)
+                    }
+                }
+
+                result
+            } catch (_: Exception) {
+                defaultDesktopItems()
+            }
+        } else {
+            val old = prefs.getString("desktop_apps", null)
+
+            if (old == null) {
+                defaultDesktopItems()
+            } else {
+                old.split("\n")
+                    .filter { findApp(it) != null }
+                    .map { "app|$it" }
+                    .toMutableList()
+            }
+        }
+
+        val savedDock = prefs.getString("dock_apps", null)
+
         dockPackages = if (savedDock == null) {
-            desktopPackages.take(4).toMutableList()
+            desktopPackages().take(4).toMutableList()
         } else {
             savedDock.split("\n")
-                .filter { packageName ->
-                    apps.any { it.activityInfo.packageName == packageName }
-                }
+                .filter { findApp(it) != null }
+                .distinct()
                 .toMutableList()
         }
 
         saveLayout()
     }
 
+    private fun defaultDesktopItems(): MutableList<String> {
+        return apps.take(12).map {
+            "app|${it.activityInfo.packageName}"
+        }.toMutableList()
+    }
+
+    private fun desktopPackages(): List<String> {
+        val result = mutableListOf<String>()
+
+        desktopItems.forEach { item ->
+            if (item.startsWith("app|")) {
+                result.add(item.removePrefix("app|"))
+            } else if (item.startsWith("folder|")) {
+                folders[item.removePrefix("folder|")]?.let {
+                    result.addAll(it)
+                }
+            }
+        }
+
+        return result.distinct()
+    }
+
     private fun saveLayout() {
+        val items = JSONArray()
+        desktopItems.forEach { items.put(it) }
+
+        val folderData = JSONObject()
+
+        folders.forEach { (id, packages) ->
+            val array = JSONArray()
+            packages.forEach { array.put(it) }
+
+            folderData.put(
+                id,
+                JSONObject().apply {
+                    put("name", folderNames[id] ?: "Папка")
+                    put("apps", array)
+                }
+            )
+        }
+
         prefs.edit()
-            .putString("desktop_apps", desktopPackages.joinToString("\n"))
+            .putString("desktop_items", items.toString())
+            .putString("folders_data", folderData.toString())
+            .putString("desktop_apps", desktopPackages().joinToString("\n"))
             .putString("dock_apps", dockPackages.joinToString("\n"))
+            .putInt("grid_columns", gridColumns)
+            .putInt("icon_size", iconSize)
             .apply()
     }
 
@@ -204,7 +315,6 @@ class MainActivity : Activity() {
 
         setContentView(root)
 
-        // Верхняя панель
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -223,7 +333,6 @@ class MainActivity : Activity() {
 
         root.addView(spacer(34))
 
-        // Часы
         clockText = makeText(
             SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date()),
             68f,
@@ -235,8 +344,7 @@ class MainActivity : Activity() {
 
         dateText = makeText(
             SimpleDateFormat(
-                "EEEE, d MMMM",
-                Locale.getDefault()
+                "EEEE, d MMMM", Locale.getDefault()
             ).format(Date()).uppercase(),
             11f,
             gray,
@@ -246,7 +354,6 @@ class MainActivity : Activity() {
 
         root.addView(spacer(30))
 
-        // Заголовок рабочего стола
         val titleRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -259,16 +366,17 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, 1, 1f)
         )
 
-        val editButton = makeText("EDIT  +", 10f, red, true)
-        editButton.setOnClickListener {
-            showSelectionDialog(false)
-        }
-        titleRow.addView(editButton)
-        root.addView(titleRow)
+        val settingsButton = makeText("SETTINGS", 10f, gray, true)
+        settingsButton.setOnClickListener { showSettingsDialog() }
+        titleRow.addView(settingsButton)
 
+        val editButton = makeText("  EDIT +", 10f, red, true)
+        editButton.setOnClickListener { showSelectionDialog(false) }
+        titleRow.addView(editButton)
+
+        root.addView(titleRow)
         root.addView(spacer(12))
 
-        // Рабочий стол
         val scroll = ScrollView(this).apply {
             overScrollMode = View.OVER_SCROLL_NEVER
         }
@@ -288,7 +396,6 @@ class MainActivity : Activity() {
 
         renderDesktop()
 
-        // Кнопка меню приложений
         val drawerButton = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -309,7 +416,6 @@ class MainActivity : Activity() {
 
         root.addView(spacer(10))
 
-        // Dock
         val dockHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -321,10 +427,8 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, 1, 1f)
         )
 
-        val editDock = makeText("EDIT  +", 10f, red, true)
-        editDock.setOnClickListener {
-            showSelectionDialog(true)
-        }
+        val editDock = makeText("EDIT +", 10f, red, true)
+        editDock.setOnClickListener { showSelectionDialog(true) }
         dockHeader.addView(editDock)
         root.addView(dockHeader)
 
@@ -335,47 +439,62 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             background = rounded(panel, 22)
             setPadding(dp(8), dp(10), dp(8), dp(10))
+            tag = "launcher_dock"
         }
 
-        dock.tag = "launcher_dock"
         root.addView(dock)
         renderDock(dock)
     }
 
     private fun renderDesktop() {
+        if (!::desktop.isInitialized) return
+
         desktop.removeAllViews()
 
-        val selected = desktopPackages.mapNotNull { findApp(it) }
-
-        selected.chunked(4).forEach { group ->
+        desktopItems.chunked(gridColumns).forEach { group ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
             }
 
-            repeat(4) { index ->
+            repeat(gridColumns) { index ->
+                val params = LinearLayout.LayoutParams(0, dp(112), 1f)
+
                 if (index < group.size) {
-                    row.addView(
-                        appTile(group[index], true),
-                        LinearLayout.LayoutParams(0, dp(108), 1f)
-                    )
+                    row.addView(createDesktopItem(group[index]), params)
                 } else {
-                    row.addView(
-                        View(this),
-                        LinearLayout.LayoutParams(0, dp(108), 1f)
-                    )
+                    row.addView(View(this), params)
                 }
             }
 
             desktop.addView(row)
         }
 
-        if (selected.isEmpty()) {
-            val empty = makeText(
-                "Нажми EDIT +, чтобы добавить приложения",
-                12f,
-                gray
+        if (desktopItems.isEmpty()) {
+            desktop.addView(
+                makeText("Нажми EDIT +, чтобы добавить приложения", 12f, gray)
             )
-            desktop.addView(empty)
+        }
+    }
+
+    private fun createDesktopItem(item: String): View {
+        return when {
+            item.startsWith("app|") -> {
+                val pkg = item.removePrefix("app|")
+                val app = findApp(pkg)
+
+                if (app != null) {
+                    appTile(app, true)
+                } else {
+                    View(this)
+                }
+            }
+
+            item.startsWith("folder|") -> {
+                val id = item.removePrefix("folder|")
+                folderTile(id)
+            }
+
+            else -> View(this)
         }
     }
 
@@ -385,8 +504,7 @@ class MainActivity : Activity() {
         val selected = dockPackages.mapNotNull { findApp(it) }
 
         if (selected.isEmpty()) {
-            val empty = makeText("Добавь приложения через EDIT +", 11f, gray)
-            dock.addView(empty)
+            dock.addView(makeText("Добавь приложения через EDIT +", 11f, gray))
             return
         }
 
@@ -399,14 +517,12 @@ class MainActivity : Activity() {
     }
 
     private fun appIcon(app: ResolveInfo, size: Int): View {
-        val icon = ImageView(this).apply {
+        return ImageView(this).apply {
             setImageDrawable(app.loadIcon(packageManager))
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = app.loadLabel(packageManager).toString()
             setOnClickListener { launchApp(app) }
         }
-
-        return icon
     }
 
     private fun appTile(app: ResolveInfo, draggable: Boolean): View {
@@ -416,7 +532,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(3), dp(4), dp(3), dp(4))
-            tag = packageName
+            tag = "app|$packageName"
             setOnClickListener { launchApp(app) }
         }
 
@@ -425,13 +541,17 @@ class MainActivity : Activity() {
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
 
-        tile.addView(icon, LinearLayout.LayoutParams(dp(46), dp(46)))
+        tile.addView(
+            icon,
+            LinearLayout.LayoutParams(dp(iconSize), dp(iconSize))
+        )
 
         val name = makeText(
             app.loadLabel(packageManager).toString(),
             10f,
             white
         )
+
         name.gravity = Gravity.CENTER
         name.maxLines = 1
         name.ellipsize = android.text.TextUtils.TruncateAt.END
@@ -452,6 +572,112 @@ class MainActivity : Activity() {
         return tile
     }
 
+    private fun folderTile(id: String): View {
+        val contents = folders[id] ?: mutableListOf()
+
+        val tile = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(3), dp(4), dp(3), dp(4))
+            tag = "folder|$id"
+            setOnClickListener { showFolder(id) }
+            setOnDragListener(desktopDragListener)
+        }
+
+        val preview = GridLayout(this).apply {
+            columnCount = 2
+            rowCount = 2
+            background = rounded(panel, 12)
+            setPadding(dp(5), dp(5), dp(5), dp(5))
+        }
+
+        contents.take(4).forEach { pkg ->
+            val app = findApp(pkg) ?: return@forEach
+
+            val image = ImageView(this).apply {
+                setImageDrawable(app.loadIcon(packageManager))
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }
+
+            preview.addView(
+                image,
+                GridLayout.LayoutParams().apply {
+                    width = dp(23)
+                    height = dp(23)
+                    setMargins(dp(2), dp(2), dp(2), dp(2))
+                }
+            )
+        }
+
+        tile.addView(
+            preview,
+            LinearLayout.LayoutParams(dp(64), dp(64))
+        )
+
+        val name = makeText(
+            folderNames[id] ?: "Папка",
+            10f,
+            white
+        )
+
+        name.gravity = Gravity.CENTER
+        name.maxLines = 1
+        name.ellipsize = android.text.TextUtils.TruncateAt.END
+
+        tile.addView(name, LinearLayout.LayoutParams(-1, dp(25)))
+
+        return tile
+    }
+
+    private fun handleDrop(targetTag: String?, draggedPackage: String) {
+        if (findApp(draggedPackage) == null) return
+
+        val target = targetTag ?: ""
+
+        if (target.startsWith("app|")) {
+            val targetPackage = target.removePrefix("app|")
+
+            if (targetPackage == draggedPackage) return
+            if (!desktopItems.contains("app|$targetPackage")) return
+            if (!desktopItems.contains("app|$draggedPackage")) return
+
+            val targetIndex = desktopItems.indexOf("app|$targetPackage")
+            val id = UUID.randomUUID().toString()
+
+            desktopItems.remove("app|$draggedPackage")
+            desktopItems.remove("app|$targetPackage")
+
+            folders[id] = mutableListOf(targetPackage, draggedPackage)
+            folderNames[id] = "Папка"
+
+            desktopItems.add(
+                targetIndex.coerceAtMost(desktopItems.size),
+                "folder|$id"
+            )
+
+            Toast.makeText(this, "Папка создана", Toast.LENGTH_SHORT).show()
+        } else if (target.startsWith("folder|")) {
+            val id = target.removePrefix("folder|")
+            val contents = folders[id] ?: return
+
+            if (contents.contains(draggedPackage)) return
+            if (!desktopItems.contains("app|$draggedPackage")) return
+
+            contents.add(draggedPackage)
+            desktopItems.remove("app|$draggedPackage")
+
+            Toast.makeText(this, "Приложение добавлено в папку", Toast.LENGTH_SHORT).show()
+        } else {
+            val item = "app|$draggedPackage"
+            if (desktopItems.remove(item)) {
+                desktopItems.add(item)
+            }
+        }
+
+        saveLayout()
+        renderDesktop()
+    }
+
     private val desktopDragListener = View.OnDragListener { view, event ->
         when (event.action) {
             android.view.DragEvent.ACTION_DRAG_STARTED -> true
@@ -468,30 +694,10 @@ class MainActivity : Activity() {
 
             android.view.DragEvent.ACTION_DROP -> {
                 view.alpha = 1f
-
                 val draggedPackage = event.localState as? String
-                val targetPackage = view.tag as? String
 
-                if (draggedPackage != null &&
-                    draggedPackage != targetPackage &&
-                    desktopPackages.contains(draggedPackage)
-                ) {
-                    desktopPackages.remove(draggedPackage)
-
-                    val targetIndex = if (targetPackage != null) {
-                        desktopPackages.indexOf(targetPackage)
-                    } else {
-                        -1
-                    }
-
-                    if (targetIndex >= 0) {
-                        desktopPackages.add(targetIndex, draggedPackage)
-                    } else {
-                        desktopPackages.add(draggedPackage)
-                    }
-
-                    saveLayout()
-                    renderDesktop()
+                if (draggedPackage != null) {
+                    handleDrop(view.tag as? String, draggedPackage)
                 }
 
                 true
@@ -506,14 +712,225 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showFolder(id: String) {
+        val contents = folders[id] ?: return
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+        }
+
+        val nameInput = EditText(this).apply {
+            setText(folderNames[id] ?: "Папка")
+            setTextColor(white)
+            setHintTextColor(gray)
+            setSingleLine(true)
+            background = rounded(panel, 12)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+
+        container.addView(
+            nameInput,
+            LinearLayout.LayoutParams(-1, dp(48))
+        )
+
+        container.addView(spacer(12))
+
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        fun refreshList() {
+            list.removeAllViews()
+
+            contents.toList().forEach { pkg ->
+                val app = findApp(pkg) ?: return@forEach
+
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(5), 0, dp(5))
+                }
+
+                val image = ImageView(this).apply {
+                    setImageDrawable(app.loadIcon(packageManager))
+                }
+
+                row.addView(image, LinearLayout.LayoutParams(dp(36), dp(36)))
+
+                val label = makeText(
+                    app.loadLabel(packageManager).toString(),
+                    13f,
+                    white
+                )
+
+                row.addView(
+                    label,
+                    LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                        leftMargin = dp(12)
+                    }
+                )
+
+                val remove = makeText("−", 22f, red, true)
+                remove.gravity = Gravity.CENTER
+                remove.setOnClickListener {
+                    contents.remove(pkg)
+
+                    if (contents.size < 2) {
+                        val remaining = contents.firstOrNull()
+                        desktopItems.remove("folder|$id")
+                        folders.remove(id)
+                        folderNames.remove(id)
+
+                        if (remaining != null) {
+                            desktopItems.add("app|$remaining")
+                        }
+                    }
+
+                    saveLayout()
+                    renderDesktop()
+                    refreshList()
+                }
+
+                row.addView(remove, LinearLayout.LayoutParams(dp(36), dp(42)))
+                row.setOnClickListener { launchApp(app) }
+
+                list.addView(row)
+            }
+        }
+
+        refreshList()
+        container.addView(list)
+
+        val dialog = AlertDialog.Builder(
+            this,
+            AlertDialog.THEME_DEVICE_DEFAULT_DARK
+        )
+            .setTitle("ПАПКА")
+            .setView(container)
+            .setPositiveButton("СОХРАНИТЬ", null)
+            .setNeutralButton("ДОБАВИТЬ", null)
+            .setNegativeButton("ЗАКРЫТЬ", null)
+            .create()
+
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val newName = nameInput.text.toString().trim()
+                folderNames[id] = if (newName.isEmpty()) "Папка" else newName
+                saveLayout()
+                renderDesktop()
+                dialog.dismiss()
+            }
+
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                showAddToFolderDialog(id)
+                dialog.dismiss()
+            }
+        }
+
+        dialog.show()
+    }
+
+    private fun showAddToFolderDialog(id: String) {
+        val contents = folders[id] ?: return
+
+        val candidates = apps.filter {
+            !contents.contains(it.activityInfo.packageName)
+        }
+
+        val names = candidates.map {
+            it.loadLabel(packageManager).toString()
+        }.toTypedArray()
+
+        AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+            .setTitle("Добавить в папку")
+            .setItems(names) { _, which ->
+                val pkg = candidates[which].activityInfo.packageName
+
+                val existingItem = "app|$pkg"
+                if (desktopItems.remove(existingItem)) {
+                    contents.add(pkg)
+                    saveLayout()
+                    renderDesktop()
+                } else {
+                    Toast.makeText(
+                        this,
+                        "Сначала добавь приложение на рабочий стол",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            .setNegativeButton("ОТМЕНА", null)
+            .show()
+    }
+
+    private fun showSettingsDialog() {
+        val options = arrayOf(
+            "Сетка рабочего стола",
+            "Размер иконок"
+        )
+
+        AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+            .setTitle("НАСТРОЙКИ")
+            .setItems(options) { _, which ->
+                if (which == 0) showGridDialog()
+                else showIconSizeDialog()
+            }
+            .setNegativeButton("ЗАКРЫТЬ", null)
+            .show()
+    }
+
+    private fun showGridDialog() {
+        val options = arrayOf(
+            "4 столбца",
+            "5 столбцов"
+        )
+
+        AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+            .setTitle("СЕТКА")
+            .setSingleChoiceItems(options, gridColumns - 4) { dialog, which ->
+                gridColumns = if (which == 0) 4 else 5
+                saveLayout()
+                renderDesktop()
+                dialog.dismiss()
+            }
+            .setNegativeButton("ОТМЕНА", null)
+            .show()
+    }
+
+    private fun showIconSizeDialog() {
+        val sizes = intArrayOf(40, 46, 52, 56)
+        val options = sizes.map { "$it dp" }.toTypedArray()
+        val selected = sizes.indexOf(iconSize).let {
+            if (it < 0) 1 else it
+        }
+
+        AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+            .setTitle("РАЗМЕР ИКОНОК")
+            .setSingleChoiceItems(options, selected) { dialog, which ->
+                iconSize = sizes[which]
+                saveLayout()
+                renderDesktop()
+                dialog.dismiss()
+            }
+            .setNegativeButton("ОТМЕНА", null)
+            .show()
+    }
+
     private fun showSelectionDialog(isDock: Boolean) {
         val candidates = if (isDock) {
-            desktopPackages.mapNotNull { findApp(it) }
+            desktopPackages().mapNotNull { findApp(it) }.distinctBy {
+                it.activityInfo.packageName
+            }
         } else {
             apps.toList()
         }
 
-        val current = if (isDock) dockPackages else desktopPackages
+        val current = if (isDock) {
+            dockPackages
+        } else {
+            desktopPackages().toMutableList()
+        }
 
         val names = candidates.map {
             it.loadLabel(packageManager).toString()
@@ -530,15 +947,12 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
             .setTitle(title)
             .setMultiChoiceItems(names, checked) { _, which, isChecked ->
-                val packageName =
-                    candidates[which].activityInfo.packageName
+                val pkg = candidates[which].activityInfo.packageName
 
                 if (isChecked) {
-                    if (!chosen.contains(packageName)) {
-                        chosen.add(packageName)
-                    }
+                    if (!chosen.contains(pkg)) chosen.add(pkg)
                 } else {
-                    chosen.remove(packageName)
+                    chosen.remove(pkg)
                 }
             }
             .setPositiveButton("СОХРАНИТЬ") { _, _ ->
@@ -555,9 +969,37 @@ class MainActivity : Activity() {
                         showHome()
                     }
                 } else {
-                    desktopPackages = chosen
+                    val selectedSet = chosen.toSet()
+
+                    folders.keys.toList().forEach { id ->
+                        val contents = folders[id] ?: return@forEach
+                        contents.removeAll { !selectedSet.contains(it) }
+
+                        if (contents.size < 2) {
+                            val remaining = contents.firstOrNull()
+                            desktopItems.remove("folder|$id")
+                            folders.remove(id)
+                            folderNames.remove(id)
+
+                            if (remaining != null) {
+                                desktopItems.add("app|$remaining")
+                            }
+                        }
+                    }
+
+                    desktopItems.removeAll { item ->
+                        item.startsWith("app|") &&
+                            !selectedSet.contains(item.removePrefix("app|"))
+                    }
+
+                    chosen.forEach { pkg ->
+                        if (!desktopPackages().contains(pkg)) {
+                            desktopItems.add("app|$pkg")
+                        }
+                    }
+
                     dockPackages = dockPackages.filter {
-                        desktopPackages.contains(it)
+                        selectedSet.contains(it)
                     }.toMutableList()
 
                     saveLayout()
@@ -631,8 +1073,7 @@ class MainActivity : Activity() {
             grid.removeAllViews()
 
             val filtered = apps.filter {
-                it.loadLabel(packageManager)
-                    .toString()
+                it.loadLabel(packageManager).toString()
                     .contains(query, ignoreCase = true)
             }
 
@@ -685,9 +1126,7 @@ class MainActivity : Activity() {
             app.activityInfo.packageName
         )
 
-        if (intent != null) {
-            startActivity(intent)
-        }
+        if (intent != null) startActivity(intent)
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
