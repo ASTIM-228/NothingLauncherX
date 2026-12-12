@@ -1,8 +1,11 @@
-
 package com.nothinglauncherx
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetHostView
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProviderInfo
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -60,6 +63,27 @@ class MainActivity : Activity() {
     private var gridColumns = 4
     private var iconSize = 46
 
+    // ANDROID WIDGETS
+
+    private val appWidgetManager by lazy {
+        AppWidgetManager.getInstance(this)
+    }
+
+    private val appWidgetHost by lazy {
+        AppWidgetHost(this, 1024)
+    }
+
+    private val widgetIds = mutableListOf<Int>()
+
+    private val widgetViews = mutableMapOf<Int, AppWidgetHostView>()
+
+    private var pendingWidgetId = -1
+
+    private val REQUEST_BIND_WIDGET = 5001
+    private val REQUEST_CONFIGURE_WIDGET = 5002
+
+    private var widgetHostListening = false
+
     private val clockUpdater = object : Runnable {
         override fun run() {
             if (::clockText.isInitialized) {
@@ -90,10 +114,23 @@ class MainActivity : Activity() {
         showHome()
     }
 
+    override fun onStart() {
+        super.onStart()
+
+        try {
+            appWidgetHost.startListening()
+            widgetHostListening = true
+        } catch (_: Exception) {
+            widgetHostListening = false
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+
         handler.removeCallbacks(clockUpdater)
         clockUpdater.run()
+
         loadApps()
 
         if (!drawerOpen && ::desktop.isInitialized) {
@@ -104,6 +141,24 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         handler.removeCallbacks(clockUpdater)
+    }
+
+    override fun onStop() {
+        super.onStop()
+
+        try {
+            if (widgetHostListening) {
+                appWidgetHost.stopListening()
+                widgetHostListening = false
+            }
+        } catch (_: Exception) {
+            widgetHostListening = false
+        }
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(clockUpdater)
+        super.onDestroy()
     }
 
     private fun dp(value: Int): Int =
@@ -165,6 +220,19 @@ class MainActivity : Activity() {
 
         folders.clear()
         folderNames.clear()
+        widgetIds.clear()
+
+        // Загружаем сохранённые ID виджетов.
+        prefs.getString("widget_ids", "")
+            ?.split(",")
+            ?.filter { it.isNotBlank() }
+            ?.forEach { value ->
+                val id = value.toIntOrNull() ?: return@forEach
+
+                if (appWidgetManager.getAppWidgetInfo(id) != null) {
+                    widgetIds.add(id)
+                }
+            }
 
         val savedFolders = prefs.getString("folders_data", null)
 
@@ -181,6 +249,7 @@ class MainActivity : Activity() {
 
                     for (i in 0 until array.length()) {
                         val pkg = array.optString(i)
+
                         if (findApp(pkg) != null && !contents.contains(pkg)) {
                             contents.add(pkg)
                         }
@@ -210,9 +279,17 @@ class MainActivity : Activity() {
                     if (item.startsWith("app|")) {
                         val pkg = item.removePrefix("app|")
                         if (findApp(pkg) != null) result.add(item)
+
                     } else if (item.startsWith("folder|")) {
                         val id = item.removePrefix("folder|")
                         if (folders.containsKey(id)) result.add(item)
+
+                    } else if (item.startsWith("widget|")) {
+                        val id = item.removePrefix("widget|").toIntOrNull()
+
+                        if (id != null && widgetIds.contains(id)) {
+                            result.add(item)
+                        }
                     }
                 }
 
@@ -259,6 +336,7 @@ class MainActivity : Activity() {
         desktopItems.forEach { item ->
             if (item.startsWith("app|")) {
                 result.add(item.removePrefix("app|"))
+
             } else if (item.startsWith("folder|")) {
                 folders[item.removePrefix("folder|")]?.let {
                     result.addAll(it)
@@ -293,6 +371,7 @@ class MainActivity : Activity() {
             .putString("folders_data", folderData.toString())
             .putString("desktop_apps", desktopPackages().joinToString("\n"))
             .putString("dock_apps", dockPackages.joinToString("\n"))
+            .putString("widget_ids", widgetIds.joinToString(","))
             .putInt("grid_columns", gridColumns)
             .putInt("icon_size", iconSize)
             .apply()
@@ -303,8 +382,7 @@ class MainActivity : Activity() {
             it.activityInfo.packageName == packageName
         }
     }
-
-    private fun showHome() {
+        private fun showHome() {
         drawerOpen = false
 
         root = LinearLayout(this).apply {
@@ -339,6 +417,7 @@ class MainActivity : Activity() {
             white,
             true
         )
+
         clockText.letterSpacing = -0.06f
         root.addView(clockText)
 
@@ -350,8 +429,8 @@ class MainActivity : Activity() {
             gray,
             true
         )
-        root.addView(dateText)
 
+        root.addView(dateText)
         root.addView(spacer(30))
 
         val titleRow = LinearLayout(this).apply {
@@ -369,6 +448,10 @@ class MainActivity : Activity() {
         val settingsButton = makeText("SETTINGS", 10f, gray, true)
         settingsButton.setOnClickListener { showSettingsDialog() }
         titleRow.addView(settingsButton)
+
+        val widgetsButton = makeText("  WIDGETS +", 10f, red, true)
+        widgetsButton.setOnClickListener { showWidgetPicker() }
+        titleRow.addView(widgetsButton)
 
         val editButton = makeText("  EDIT +", 10f, red, true)
         editButton.setOnClickListener { showSelectionDialog(false) }
@@ -422,6 +505,7 @@ class MainActivity : Activity() {
         }
 
         dockHeader.addView(makeText("DOCK", 10f, gray, true))
+
         dockHeader.addView(
             View(this),
             LinearLayout.LayoutParams(0, 1, 1f)
@@ -430,8 +514,8 @@ class MainActivity : Activity() {
         val editDock = makeText("EDIT +", 10f, red, true)
         editDock.setOnClickListener { showSelectionDialog(true) }
         dockHeader.addView(editDock)
-        root.addView(dockHeader)
 
+        root.addView(dockHeader)
         root.addView(spacer(6))
 
         val dock = LinearLayout(this).apply {
@@ -446,34 +530,134 @@ class MainActivity : Activity() {
         renderDock(dock)
     }
 
+    // ОТРИСОВКА РАБОЧЕГО СТОЛА С ПОДДЕРЖКОЙ ВИДЖЕТОВ
+
     private fun renderDesktop() {
         if (!::desktop.isInitialized) return
 
         desktop.removeAllViews()
 
-        desktopItems.chunked(gridColumns).forEach { group ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-            }
+        val appGroup = mutableListOf<String>()
 
-            repeat(gridColumns) { index ->
-                val params = LinearLayout.LayoutParams(0, dp(112), 1f)
+        fun flushApps() {
+            if (appGroup.isEmpty()) return
 
-                if (index < group.size) {
-                    row.addView(createDesktopItem(group[index]), params)
-                } else {
-                    row.addView(View(this), params)
+            appGroup.chunked(gridColumns).forEach { group ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
                 }
+
+                repeat(gridColumns) { index ->
+                    val params = LinearLayout.LayoutParams(
+                        0,
+                        dp(112),
+                        1f
+                    )
+
+                    if (index < group.size) {
+                        row.addView(
+                            createDesktopItem(group[index]),
+                            params
+                        )
+                    } else {
+                        row.addView(View(this), params)
+                    }
+                }
+
+                desktop.addView(row)
             }
 
-            desktop.addView(row)
+            appGroup.clear()
         }
+
+        desktopItems.toList().forEach { item ->
+
+            if (item.startsWith("widget|")) {
+                flushApps()
+
+                val id = item.removePrefix("widget|").toIntOrNull()
+
+                if (id == null || !widgetIds.contains(id)) {
+                    desktopItems.remove(item)
+                    return@forEach
+                }
+
+                val info = appWidgetManager.getAppWidgetInfo(id)
+
+                if (info == null) {
+                    desktopItems.remove(item)
+                    widgetIds.remove(id)
+                    widgetViews.remove(id)
+                    return@forEach
+                }
+
+                try {
+                    val hostView = widgetViews[id] ?: appWidgetHost.createView(
+                        this,
+                        id,
+                        info
+                    ).also {
+                        widgetViews[id] = it
+                    }
+
+                    hostView.setAppWidget(id, info)
+
+                    // Если представление уже находится в другом контейнере,
+                    // отсоединяем его перед повторной отрисовкой.
+                    (hostView.parent as? android.view.ViewGroup)
+                        ?.removeView(hostView)
+
+                    hostView.setOnLongClickListener {
+                        AlertDialog.Builder(
+                            this,
+                            AlertDialog.THEME_DEVICE_DEFAULT_DARK
+                        )
+                            .setTitle("ВИДЖЕТ")
+                            .setMessage("Удалить этот виджет с рабочего стола?")
+                            .setPositiveButton("УДАЛИТЬ") { _, _ ->
+                                desktopItems.remove("widget|$id")
+                                widgetIds.remove(id)
+                                widgetViews.remove(id)
+                                appWidgetHost.deleteAppWidgetId(id)
+
+                                saveLayout()
+                                renderDesktop()
+                            }
+                            .setNegativeButton("ОТМЕНА", null)
+                            .show()
+
+                        true
+                    }
+
+                    val height = dp(info.minHeight.coerceAtLeast(100))
+
+                    desktop.addView(
+                        hostView,
+                        LinearLayout.LayoutParams(-1, height).apply {
+                            bottomMargin = dp(12)
+                        }
+                    )
+
+                } catch (_: Exception) {
+                    desktopItems.remove(item)
+                    widgetIds.remove(id)
+                    widgetViews.remove(id)
+                }
+
+            } else {
+                appGroup.add(item)
+            }
+        }
+
+        flushApps()
 
         if (desktopItems.isEmpty()) {
             desktop.addView(
-                makeText("Нажми EDIT +, чтобы добавить приложения", 12f, gray)
+                makeText("Нажми EDIT + или WIDGETS +", 12f, gray)
             )
         }
+
+        saveLayout()
     }
 
     private fun createDesktopItem(item: String): View {
@@ -504,7 +688,9 @@ class MainActivity : Activity() {
         val selected = dockPackages.mapNotNull { findApp(it) }
 
         if (selected.isEmpty()) {
-            dock.addView(makeText("Добавь приложения через EDIT +", 11f, gray))
+            dock.addView(
+                makeText("Добавь приложения через EDIT +", 11f, gray)
+            )
             return
         }
 
@@ -562,7 +748,14 @@ class MainActivity : Activity() {
             tile.setOnLongClickListener {
                 val clip = ClipData.newPlainText("app", packageName)
                 val shadow = View.DragShadowBuilder(tile)
-                tile.startDragAndDrop(clip, shadow, packageName, 0)
+
+                tile.startDragAndDrop(
+                    clip,
+                    shadow,
+                    packageName,
+                    0
+                )
+
                 true
             }
 
@@ -655,7 +848,12 @@ class MainActivity : Activity() {
                 "folder|$id"
             )
 
-            Toast.makeText(this, "Папка создана", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this,
+                "Папка создана",
+                Toast.LENGTH_SHORT
+            ).show()
+
         } else if (target.startsWith("folder|")) {
             val id = target.removePrefix("folder|")
             val contents = folders[id] ?: return
@@ -666,9 +864,15 @@ class MainActivity : Activity() {
             contents.add(draggedPackage)
             desktopItems.remove("app|$draggedPackage")
 
-            Toast.makeText(this, "Приложение добавлено в папку", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this,
+                "Приложение добавлено в папку",
+                Toast.LENGTH_SHORT
+            ).show()
+
         } else {
             val item = "app|$draggedPackage"
+
             if (desktopItems.remove(item)) {
                 desktopItems.add(item)
             }
@@ -694,6 +898,7 @@ class MainActivity : Activity() {
 
             android.view.DragEvent.ACTION_DROP -> {
                 view.alpha = 1f
+
                 val draggedPackage = event.localState as? String
 
                 if (draggedPackage != null) {
@@ -711,6 +916,173 @@ class MainActivity : Activity() {
             else -> true
         }
     }
+        // ВЫБОР И ДОБАВЛЕНИЕ ANDROID-ВИДЖЕТОВ
+
+    private fun showWidgetPicker() {
+        val providers = appWidgetManager.installedProviders
+
+        if (providers.isEmpty()) {
+            Toast.makeText(
+                this,
+                "На устройстве нет доступных виджетов",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        val names = providers.map {
+            "${it.loadLabel(packageManager)} — ${it.provider.packageName}"
+        }.toTypedArray()
+
+        AlertDialog.Builder(
+            this,
+            AlertDialog.THEME_DEVICE_DEFAULT_DARK
+        )
+            .setTitle("ВЫБЕРИ ВИДЖЕТ")
+            .setItems(names) { _, which ->
+                requestWidget(providers[which])
+            }
+            .setNegativeButton("ОТМЕНА", null)
+            .show()
+    }
+
+    private fun requestWidget(info: AppWidgetProviderInfo) {
+        val id = appWidgetHost.allocateAppWidgetId()
+        pendingWidgetId = id
+
+        val bound = try {
+            appWidgetManager.bindAppWidgetIdIfAllowed(
+                id,
+                info.provider
+            )
+        } catch (_: Exception) {
+            false
+        }
+
+        if (bound) {
+            configureWidget(id)
+        } else {
+            val intent = Intent(
+                AppWidgetManager.ACTION_APPWIDGET_BIND
+            ).apply {
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                putExtra(
+                    AppWidgetManager.EXTRA_APPWIDGET_PROVIDER,
+                    info.provider
+                )
+            }
+
+            try {
+                startActivityForResult(
+                    intent,
+                    REQUEST_BIND_WIDGET
+                )
+            } catch (_: Exception) {
+                discardPendingWidget()
+
+                Toast.makeText(
+                    this,
+                    "Не удалось запросить разрешение на виджет",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun configureWidget(id: Int) {
+        val info = appWidgetManager.getAppWidgetInfo(id)
+
+        if (info == null) {
+            discardPendingWidget()
+            return
+        }
+
+        val configure = info.configure
+
+        if (configure != null) {
+            val intent = Intent(
+                AppWidgetManager.ACTION_APPWIDGET_CONFIGURE
+            ).apply {
+                component = configure
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+            }
+
+            try {
+                startActivityForResult(
+                    intent,
+                    REQUEST_CONFIGURE_WIDGET
+                )
+            } catch (_: Exception) {
+                finishWidgetSetup(id)
+            }
+        } else {
+            finishWidgetSetup(id)
+        }
+    }
+
+    private fun finishWidgetSetup(id: Int) {
+        if (appWidgetManager.getAppWidgetInfo(id) == null) {
+            discardPendingWidget()
+            return
+        }
+
+        if (!widgetIds.contains(id)) {
+            widgetIds.add(id)
+        }
+
+        if (!desktopItems.contains("widget|$id")) {
+            desktopItems.add("widget|$id")
+        }
+
+        pendingWidgetId = -1
+
+        saveLayout()
+        showHome()
+
+        Toast.makeText(
+            this,
+            "Виджет добавлен!",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun discardPendingWidget() {
+        if (pendingWidgetId != -1) {
+            try {
+                appWidgetHost.deleteAppWidgetId(pendingWidgetId)
+            } catch (_: Exception) {
+            }
+        }
+
+        pendingWidgetId = -1
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?
+    ) {
+        super.onActivityResult(requestCode, resultCode, data)
+
+        if (requestCode == REQUEST_BIND_WIDGET) {
+            if (resultCode == RESULT_OK && pendingWidgetId != -1) {
+                configureWidget(pendingWidgetId)
+            } else {
+                discardPendingWidget()
+            }
+        }
+
+        if (requestCode == REQUEST_CONFIGURE_WIDGET) {
+            if (resultCode == RESULT_OK && pendingWidgetId != -1) {
+                finishWidgetSetup(pendingWidgetId)
+            } else {
+                discardPendingWidget()
+            }
+        }
+    }
+
+    // ПАПКИ
 
     private fun showFolder(id: String) {
         val contents = folders[id] ?: return
@@ -756,7 +1128,10 @@ class MainActivity : Activity() {
                     setImageDrawable(app.loadIcon(packageManager))
                 }
 
-                row.addView(image, LinearLayout.LayoutParams(dp(36), dp(36)))
+                row.addView(
+                    image,
+                    LinearLayout.LayoutParams(dp(36), dp(36))
+                )
 
                 val label = makeText(
                     app.loadLabel(packageManager).toString(),
@@ -773,11 +1148,13 @@ class MainActivity : Activity() {
 
                 val remove = makeText("−", 22f, red, true)
                 remove.gravity = Gravity.CENTER
+
                 remove.setOnClickListener {
                     contents.remove(pkg)
 
                     if (contents.size < 2) {
                         val remaining = contents.firstOrNull()
+
                         desktopItems.remove("folder|$id")
                         folders.remove(id)
                         folderNames.remove(id)
@@ -792,9 +1169,12 @@ class MainActivity : Activity() {
                     refreshList()
                 }
 
-                row.addView(remove, LinearLayout.LayoutParams(dp(36), dp(42)))
-                row.setOnClickListener { launchApp(app) }
+                row.addView(
+                    remove,
+                    LinearLayout.LayoutParams(dp(36), dp(42))
+                )
 
+                row.setOnClickListener { launchApp(app) }
                 list.addView(row)
             }
         }
@@ -814,18 +1194,23 @@ class MainActivity : Activity() {
             .create()
 
         dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val newName = nameInput.text.toString().trim()
-                folderNames[id] = if (newName.isEmpty()) "Папка" else newName
-                saveLayout()
-                renderDesktop()
-                dialog.dismiss()
-            }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener {
+                    val newName = nameInput.text.toString().trim()
 
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                showAddToFolderDialog(id)
-                dialog.dismiss()
-            }
+                    folderNames[id] =
+                        if (newName.isEmpty()) "Папка" else newName
+
+                    saveLayout()
+                    renderDesktop()
+                    dialog.dismiss()
+                }
+
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+                .setOnClickListener {
+                    showAddToFolderDialog(id)
+                    dialog.dismiss()
+                }
         }
 
         dialog.show()
@@ -842,12 +1227,16 @@ class MainActivity : Activity() {
             it.loadLabel(packageManager).toString()
         }.toTypedArray()
 
-        AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+        AlertDialog.Builder(
+            this,
+            AlertDialog.THEME_DEVICE_DEFAULT_DARK
+        )
             .setTitle("Добавить в папку")
             .setItems(names) { _, which ->
                 val pkg = candidates[which].activityInfo.packageName
 
                 val existingItem = "app|$pkg"
+
                 if (desktopItems.remove(existingItem)) {
                     contents.add(pkg)
                     saveLayout()
@@ -864,17 +1253,25 @@ class MainActivity : Activity() {
             .show()
     }
 
+    // НАСТРОЙКИ
+
     private fun showSettingsDialog() {
         val options = arrayOf(
             "Сетка рабочего стола",
             "Размер иконок"
         )
 
-        AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+        AlertDialog.Builder(
+            this,
+            AlertDialog.THEME_DEVICE_DEFAULT_DARK
+        )
             .setTitle("НАСТРОЙКИ")
             .setItems(options) { _, which ->
-                if (which == 0) showGridDialog()
-                else showIconSizeDialog()
+                if (which == 0) {
+                    showGridDialog()
+                } else {
+                    showIconSizeDialog()
+                }
             }
             .setNegativeButton("ЗАКРЫТЬ", null)
             .show()
@@ -886,10 +1283,17 @@ class MainActivity : Activity() {
             "5 столбцов"
         )
 
-        AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+        AlertDialog.Builder(
+            this,
+            AlertDialog.THEME_DEVICE_DEFAULT_DARK
+        )
             .setTitle("СЕТКА")
-            .setSingleChoiceItems(options, gridColumns - 4) { dialog, which ->
+            .setSingleChoiceItems(
+                options,
+                gridColumns - 4
+            ) { dialog, which ->
                 gridColumns = if (which == 0) 4 else 5
+
                 saveLayout()
                 renderDesktop()
                 dialog.dismiss()
@@ -901,14 +1305,22 @@ class MainActivity : Activity() {
     private fun showIconSizeDialog() {
         val sizes = intArrayOf(40, 46, 52, 56)
         val options = sizes.map { "$it dp" }.toTypedArray()
+
         val selected = sizes.indexOf(iconSize).let {
             if (it < 0) 1 else it
         }
 
-        AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+        AlertDialog.Builder(
+            this,
+            AlertDialog.THEME_DEVICE_DEFAULT_DARK
+        )
             .setTitle("РАЗМЕР ИКОНОК")
-            .setSingleChoiceItems(options, selected) { dialog, which ->
+            .setSingleChoiceItems(
+                options,
+                selected
+            ) { dialog, which ->
                 iconSize = sizes[which]
+
                 saveLayout()
                 renderDesktop()
                 dialog.dismiss()
@@ -917,11 +1329,15 @@ class MainActivity : Activity() {
             .show()
     }
 
+    // ВЫБОР ПРИЛОЖЕНИЙ
+
     private fun showSelectionDialog(isDock: Boolean) {
         val candidates = if (isDock) {
-            desktopPackages().mapNotNull { findApp(it) }.distinctBy {
-                it.activityInfo.packageName
-            }
+            desktopPackages()
+                .mapNotNull { findApp(it) }
+                .distinctBy {
+                    it.activityInfo.packageName
+                }
         } else {
             apps.toList()
         }
@@ -942,20 +1358,33 @@ class MainActivity : Activity() {
 
         val chosen = current.toMutableList()
 
-        val title = if (isDock) "Выбор приложений Dock" else "Рабочий стол"
+        val title = if (isDock) {
+            "Выбор приложений Dock"
+        } else {
+            "Рабочий стол"
+        }
 
-        AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+        AlertDialog.Builder(
+            this,
+            AlertDialog.THEME_DEVICE_DEFAULT_DARK
+        )
             .setTitle(title)
-            .setMultiChoiceItems(names, checked) { _, which, isChecked ->
+            .setMultiChoiceItems(
+                names,
+                checked
+            ) { _, which, isChecked ->
                 val pkg = candidates[which].activityInfo.packageName
 
                 if (isChecked) {
-                    if (!chosen.contains(pkg)) chosen.add(pkg)
+                    if (!chosen.contains(pkg)) {
+                        chosen.add(pkg)
+                    }
                 } else {
                     chosen.remove(pkg)
                 }
             }
             .setPositiveButton("СОХРАНИТЬ") { _, _ ->
+
                 if (isDock) {
                     if (chosen.size > 5) {
                         Toast.makeText(
@@ -968,15 +1397,20 @@ class MainActivity : Activity() {
                         saveLayout()
                         showHome()
                     }
+
                 } else {
                     val selectedSet = chosen.toSet()
 
                     folders.keys.toList().forEach { id ->
                         val contents = folders[id] ?: return@forEach
-                        contents.removeAll { !selectedSet.contains(it) }
+
+                        contents.removeAll {
+                            !selectedSet.contains(it)
+                        }
 
                         if (contents.size < 2) {
                             val remaining = contents.firstOrNull()
+
                             desktopItems.remove("folder|$id")
                             folders.remove(id)
                             folderNames.remove(id)
@@ -989,7 +1423,9 @@ class MainActivity : Activity() {
 
                     desktopItems.removeAll { item ->
                         item.startsWith("app|") &&
-                            !selectedSet.contains(item.removePrefix("app|"))
+                            !selectedSet.contains(
+                                item.removePrefix("app|")
+                            )
                     }
 
                     chosen.forEach { pkg ->
@@ -1010,6 +1446,8 @@ class MainActivity : Activity() {
             .show()
     }
 
+    // СПИСОК ПРИЛОЖЕНИЙ
+
     private fun showDrawer() {
         drawerOpen = true
 
@@ -1026,7 +1464,9 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        header.addView(makeText("APPLICATIONS", 22f, white, true))
+        header.addView(
+            makeText("APPLICATIONS", 22f, white, true)
+        )
 
         header.addView(
             View(this),
@@ -1035,6 +1475,7 @@ class MainActivity : Activity() {
 
         val close = makeText("✕", 20f, red, true)
         close.setOnClickListener { showHome() }
+
         header.addView(close)
         drawer.addView(header)
 
@@ -1058,6 +1499,7 @@ class MainActivity : Activity() {
         drawer.addView(spacer(14))
 
         val scroll = ScrollView(this)
+
         val grid = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -1100,7 +1542,9 @@ class MainActivity : Activity() {
             }
 
             if (filtered.isEmpty()) {
-                grid.addView(makeText("No apps found", 13f, gray))
+                grid.addView(
+                    makeText("No apps found", 13f, gray)
+                )
             }
         }
 
@@ -1108,11 +1552,17 @@ class MainActivity : Activity() {
 
         search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(
-                s: CharSequence?, start: Int, count: Int, after: Int
+                s: CharSequence?,
+                start: Int,
+                count: Int,
+                after: Int
             ) {}
 
             override fun onTextChanged(
-                s: CharSequence?, start: Int, before: Int, count: Int
+                s: CharSequence?,
+                start: Int,
+                before: Int,
+                count: Int
             ) {
                 renderGrid(s?.toString() ?: "")
             }
@@ -1126,8 +1576,12 @@ class MainActivity : Activity() {
             app.activityInfo.packageName
         )
 
-        if (intent != null) startActivity(intent)
+        if (intent != null) {
+            startActivity(intent)
+        }
     }
+
+    // ЖЕСТЫ
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         when (event.action) {
