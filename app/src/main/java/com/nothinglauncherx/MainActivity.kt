@@ -9,132 +9,171 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.inputmethod.InputMethodManager
+import android.content.Context
 import android.widget.*
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 class MainActivity : Activity() {
 
-    private val bg = Color.rgb(8, 8, 8)
-    private val panel = Color.rgb(25, 25, 25)
+    private val black = Color.rgb(8, 8, 8)
     private val white = Color.WHITE
-    private val muted = Color.rgb(155, 155, 155)
-    private val red = Color.rgb(229, 57, 53)
+    private val gray = Color.rgb(145, 145, 145)
+    private val red = Color.rgb(230, 45, 45)
+    private val panel = Color.rgb(28, 28, 28)
 
     private lateinit var root: LinearLayout
     private lateinit var desktop: LinearLayout
-    private var allApps: List<android.content.pm.ResolveInfo> = emptyList()
+    private var drawerOpen = false
+    private var downX = 0f
+    private var downY = 0f
+
+    private var apps =
+        mutableListOf<android.content.pm.ResolveInfo>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        window.statusBarColor = bg
-        window.navigationBarColor = bg
-        window.decorView.systemUiVisibility = 0
+        window.statusBarColor = black
+        window.navigationBarColor = black
 
-        buildHome()
         loadApps()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        if (::desktop.isInitialized) loadApps()
+        showHome()
     }
 
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
 
-    private fun rounded(color: Int, radius: Float): GradientDrawable =
-        GradientDrawable().apply {
+    private fun background(color: Int, radius: Int): GradientDrawable {
+        return GradientDrawable().apply {
             setColor(color)
-            cornerRadius = dp(radius.toInt()).toFloat()
+            cornerRadius = dp(radius).toFloat()
         }
+    }
 
-    private fun text(
+    private fun label(
         value: String,
         size: Float,
         color: Int,
         bold: Boolean = false
-    ) = TextView(this).apply {
-        text = value
-        textSize = size
-        setTextColor(color)
-        gravity = Gravity.CENTER_VERTICAL
-        if (bold) {
-            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+    ): TextView {
+        return TextView(this).apply {
+            text = value
+            textSize = size
+            setTextColor(color)
+            gravity = Gravity.CENTER_VERTICAL
+
+            if (bold) {
+                typeface = Typeface.create(
+                    "sans-serif",
+                    Typeface.BOLD
+                )
+            }
         }
     }
 
-    private fun buildHome() {
+    private fun spacer(height: Int): View {
+        return View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                1,
+                dp(height)
+            )
+        }
+    }
+
+    private fun loadApps() {
+        val intent = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+
+        apps = packageManager.queryIntentActivities(
+            intent,
+            PackageManager.MATCH_ALL
+        )
+            .filter {
+                it.activityInfo.packageName != packageName
+            }
+            .sortedBy {
+                it.loadLabel(packageManager)
+                    .toString()
+                    .lowercase()
+            }
+            .toMutableList()
+    }
+
+    private fun showHome() {
+        drawerOpen = false
+
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(22), dp(28), dp(22), dp(12))
-            setBackgroundColor(bg)
+            setBackgroundColor(black)
         }
 
         setContentView(root)
 
-        // Верхняя панель
+        // Верхняя строка
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        header.addView(text("NOTHING", 14f, white, true))
-        header.addView(text("  ●", 12f, red, true))
+        header.addView(label("NOTHING", 14f, white, true))
+        header.addView(label("  ●", 12f, red, true))
 
         header.addView(
             View(this),
             LinearLayout.LayoutParams(0, 1, 1f)
         )
 
-        header.addView(text("NLX  02", 11f, muted, true))
+        header.addView(label("LAUNCHER X", 10f, gray, true))
         root.addView(header)
 
-        // Часы
-        root.addView(space(42))
+        root.addView(spacer(38))
 
-        val clock = text(
-            SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date()),
-            68f, white, true
-        )
-        clock.letterSpacing = -0.05f
+        // Большие часы
+        val clock = label("09:41", 68f, white, true)
+        clock.letterSpacing = -0.06f
         root.addView(clock)
 
-        val date = text(
-            SimpleDateFormat(
+        val date = label(
+            java.text.SimpleDateFormat(
                 "EEEE, d MMMM",
-                Locale.getDefault()
-            ).format(Date()).uppercase(),
-            12f, muted, true
+                java.util.Locale.getDefault()
+            ).format(java.util.Date()).uppercase(),
+            11f,
+            gray,
+            true
         )
-        date.letterSpacing = 0.1f
         root.addView(date)
 
-        root.addView(space(38))
+        root.addView(spacer(34))
 
-        // Заголовок рабочего стола
-        val section = LinearLayout(this).apply {
+        // Заголовок приложений
+        val titleRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        section.addView(text("МОЙ РАБОЧИЙ СТОЛ", 12f, white, true))
-        section.addView(
+        titleRow.addView(
+            label("FAVOURITES", 11f, white, true)
+        )
+
+        titleRow.addView(
             View(this),
             LinearLayout.LayoutParams(0, 1, 1f)
         )
-        section.addView(text("●", 9f, red, true))
-        root.addView(section)
 
-        root.addView(space(16))
+        titleRow.addView(label("●", 10f, red, true))
+        root.addView(titleRow)
 
-        // Область иконок
+        root.addView(spacer(14))
+
+        // Сетка рабочего стола
         val scroll = ScrollView(this).apply {
-            isFillViewport = false
             overScrollMode = View.OVER_SCROLL_NEVER
         }
 
@@ -149,17 +188,26 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams( -1, 0, 1f)
         )
 
-        // Кнопка меню приложений
+        renderDesktop()
+
+        // Кнопка открытия меню
         val drawerButton = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            background = rounded(panel, 22f)
+            background = background(panel, 18)
             setPadding(dp(12), dp(15), dp(12), dp(15))
-            setOnClickListener { showAppDrawer() }
+
+            setOnClickListener {
+                showDrawer()
+            }
         }
 
-        drawerButton.addView(text("ВСЕ ПРИЛОЖЕНИЯ", 12f, white, true))
-        drawerButton.addView(text("   ↑", 16f, red, true))
+        drawerButton.addView(
+            label("ALL APPS", 12f, white, true)
+        )
+        drawerButton.addView(
+            label("   ↑", 17f, red, true)
+        )
 
         root.addView(
             drawerButton,
@@ -168,168 +216,278 @@ class MainActivity : Activity() {
             }
         )
 
-        // Нижняя панель Dock
-        root.addView(space(12))
+        root.addView(spacer(12))
 
+        // Dock
         val dock = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            background = rounded(panel, 24f)
+            background = background(panel, 22)
             setPadding(dp(8), dp(10), dp(8), dp(10))
         }
 
-        dock.tag = "dock"
-        root.addView(
-            dock,
-            LinearLayout.LayoutParams(-1, -2)
-        )
+        apps.take(4).forEach { app ->
+            dock.addView(
+                appIcon(app, 42),
+                LinearLayout.LayoutParams(0, dp(48), 1f)
+            )
+        }
 
-        root.addView(space(6))
-    }
-
-    private fun loadApps() {
-        val intent = Intent(Intent.ACTION_MAIN)
-            .addCategory(Intent.CATEGORY_LAUNCHER)
-
-        allApps = packageManager.queryIntentActivities(
-            intent,
-            PackageManager.MATCH_ALL
-        )
-            .filter { it.activityInfo.packageName != packageName }
-            .sortedBy {
-                it.loadLabel(packageManager).toString().lowercase()
-            }
-
-        renderDesktop()
+        root.addView(dock)
     }
 
     private fun renderDesktop() {
         desktop.removeAllViews()
 
-        // Первые 8 приложений размещаем на рабочем столе
-        val desktopApps = allApps.drop(4).take(8)
+        val favourites = apps.take(12)
 
-        desktopApps.chunked(4).forEach { rowApps ->
+        favourites.chunked(4).forEach { group ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.TOP
             }
 
             repeat(4) { index ->
-                if (index < rowApps.size) {
+                if (index < group.size) {
                     row.addView(
-                        appTile(rowApps[index]),
-                        LinearLayout.LayoutParams(0, dp(112), 1f)
+                        appTile(group[index]),
+                        LinearLayout.LayoutParams(0, dp(108), 1f)
                     )
                 } else {
                     row.addView(
                         View(this),
-                        LinearLayout.LayoutParams(0, dp(112), 1f)
+                        LinearLayout.LayoutParams(0, dp(108), 1f)
                     )
                 }
             }
 
             desktop.addView(row)
         }
+    }
 
-        if (desktopApps.isEmpty()) {
-            desktop.addView(
-                text("Здесь пока нет приложений", 13f, muted)
-            )
+    private fun appIcon(
+        app: android.content.pm.ResolveInfo,
+        size: Int
+    ): View {
+        val icon = ImageView(this).apply {
+            setImageDrawable(app.loadIcon(packageManager))
+            scaleType = ImageView.ScaleType.FIT_CENTER
         }
 
-        renderDock()
+        icon.setOnClickListener {
+            launchApp(app)
+        }
+
+        return icon
     }
 
     private fun appTile(
-        info: android.content.pm.ResolveInfo
+        app: android.content.pm.ResolveInfo
     ): View {
         val tile = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(3), dp(6), dp(3), dp(6))
-            setOnClickListener { launch(info) }
+            setPadding(dp(3), dp(4), dp(3), dp(4))
+            setOnClickListener {
+                launchApp(app)
+            }
         }
 
         val icon = ImageView(this).apply {
-            setImageDrawable(info.loadIcon(packageManager))
+            setImageDrawable(app.loadIcon(packageManager))
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
 
-        tile.addView(icon, LinearLayout.LayoutParams(dp(48), dp(48)))
+        tile.addView(icon, LinearLayout.LayoutParams(dp(46), dp(46)))
 
-        val name = text(
-            info.loadLabel(packageManager).toString(),
-            10f, white
+        val name = label(
+            app.loadLabel(packageManager).toString(),
+            10f,
+            white
         )
+
         name.gravity = Gravity.CENTER
         name.maxLines = 1
-        name.ellipsize = android.text.TextUtils.TruncateAt.END
+        name.ellipsize =
+            android.text.TextUtils.TruncateAt.END
 
         tile.addView(
             name,
-            LinearLayout.LayoutParams(-1, dp(28))
+            LinearLayout.LayoutParams(-1, dp(25))
         )
 
         return tile
     }
 
-    private fun renderDock() {
-        val dock = root.findViewWithTag<LinearLayout>("dock")
-            ?: return
+    private fun showDrawer() {
+        drawerOpen = true
 
-        dock.removeAllViews()
-
-        // Четыре приложения в нижней панели
-        allApps.take(4).forEach { info ->
-            val item = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                setOnClickListener { launch(info) }
-            }
-
-            val icon = ImageView(this).apply {
-                setImageDrawable(info.loadIcon(packageManager))
-                scaleType = ImageView.ScaleType.FIT_CENTER
-            }
-
-            item.addView(icon, LinearLayout.LayoutParams(dp(42), dp(42)))
-
-            dock.addView(
-                item,
-                LinearLayout.LayoutParams(0, dp(46), 1f)
-            )
+        val drawer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(28), dp(22), dp(12))
+            setBackgroundColor(black)
         }
-    }
 
-    private fun showAppDrawer() {
-        val names = allApps.map {
-            it.loadLabel(packageManager).toString()
-        }.toTypedArray()
+        setContentView(drawer)
 
-        AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-            .setTitle("Все приложения")
-            .setItems(names) { _, which ->
-                launch(allApps[which])
-            }
-            .setNegativeButton("Закрыть", null)
-            .show()
-    }
+        // Заголовок меню
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
 
-    private fun launch(info: android.content.pm.ResolveInfo) {
-        val launchIntent = packageManager.getLaunchIntentForPackage(
-            info.activityInfo.packageName
+        header.addView(
+            label("APPLICATIONS", 22f, white, true)
         )
 
-        if (launchIntent != null) {
-            startActivity(launchIntent)
+        header.addView(
+            View(this),
+            LinearLayout.LayoutParams(0, 1, 1f)
+        )
+
+        header.addView(
+            label("●", 12f, red, true)
+        )
+
+        drawer.addView(header)
+        drawer.addView(spacer(22))
+
+        // Поиск
+        val search = EditText(this).apply {
+            hint = "Search apps..."
+            setHintTextColor(gray)
+            setTextColor(white)
+            textSize = 14f
+            setSingleLine(true)
+            setPadding(dp(16), 0, dp(16), 0)
+            background = background(panel, 16)
+        }
+
+        drawer.addView(
+            search,
+            LinearLayout.LayoutParams(-1, dp(50))
+        )
+
+        drawer.addView(spacer(16))
+
+        // Сетка приложений
+        val scroll = ScrollView(this)
+
+        val grid = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        scroll.addView(grid)
+
+        drawer.addView(
+            scroll,
+            LinearLayout.LayoutParams(-1, 0, 1f)
+        )
+
+        fun renderGrid(query: String) {
+            grid.removeAllViews()
+
+            val filtered = apps.filter {
+                it.loadLabel(packageManager)
+                    .toString()
+                    .contains(query, ignoreCase = true)
+            }
+
+            filtered.chunked(4).forEach { group ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                }
+
+                repeat(4) { index ->
+                    if (index < group.size) {
+                        row.addView(
+                            appTile(group[index]),
+                            LinearLayout.LayoutParams(0, dp(108), 1f)
+                        )
+                    } else {
+                        row.addView(
+                            View(this),
+                            LinearLayout.LayoutParams(0, dp(108), 1f)
+                        )
+                    }
+                }
+
+                grid.addView(row)
+            }
+
+            if (filtered.isEmpty()) {
+                grid.addView(
+                    label("No applications found", 13f, gray)
+                )
+            }
+        }
+
+        renderGrid("")
+
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(
+                s: CharSequence?,
+                start: Int,
+                count: Int,
+                after: Int
+            ) {}
+
+            override fun onTextChanged(
+                s: CharSequence?,
+                start: Int,
+                before: Int,
+                count: Int
+            ) {
+                renderGrid(s?.toString() ?: "")
+            }
+
+            override fun afterTextChanged(s: Editable?) {}
+        })
+
+        search.requestFocus()
+    }
+
+    private fun launchApp(
+        app: android.content.pm.ResolveInfo
+    ) {
+        val intent = packageManager.getLaunchIntentForPackage(
+            app.activityInfo.packageName
+        )
+
+        if (intent != null) {
+            startActivity(intent)
         }
     }
 
-    private fun space(height: Int): View =
-        View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                1, dp(height)
-            )
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        when (event.action) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+            }
+
+            MotionEvent.ACTION_UP -> {
+                val dx = event.x - downX
+                val dy = event.y - downY
+
+                if (!drawerOpen &&
+                    downY - event.y > dp(100) &&
+                    kotlin.math.abs(dx) < dp(100)
+                ) {
+                    showDrawer()
+                    return true
+                }
+            }
         }
+
+        return super.dispatchTouchEvent(event)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (drawerOpen) {
+            showHome()
+        } else {
+            super.onBackPressed()
+        }
+    }
 }
